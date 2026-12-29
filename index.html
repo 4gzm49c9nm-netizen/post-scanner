@@ -2,42 +2,277 @@
 <html lang="de">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
     <title>Post-Scanner</title>
-    <meta name="theme-color" content="#111827" />
+
+    <!-- iOS Web-App / PWA Meta-Tags -->
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Post-Scanner" />
+    <meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)" />
+
     <style>
-      body { font-family: system-ui, sans-serif; margin: 1.5rem; line-height: 1.5; }
-      .card { border: 1px solid #d1d5db; border-radius: 12px; padding: 1rem; margin-top: 1rem; }
-      img { max-width: 100%; border-radius: 8px; margin-top: 0.75rem; display: none; }
+      :root {
+        --bg: #f2f2f7;
+        --card: #ffffff;
+        --text: #1c1c1e;
+        --text-muted: #6e6e73;
+        --accent: #007aff;
+        --accent-soft: rgba(0, 122, 255, 0.12);
+        --border: rgba(60, 60, 67, 0.12);
+        --nav-bg: rgba(255, 255, 255, 0.85);
+        --radius: 18px;
+      }
+
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #000000;
+          --card: #1c1c1e;
+          --text: #f2f2f7;
+          --text-muted: #98989d;
+          --accent: #0a84ff;
+          --accent-soft: rgba(10, 132, 255, 0.2);
+          --border: rgba(255, 255, 255, 0.12);
+          --nav-bg: rgba(28, 28, 30, 0.85);
+        }
+      }
+
+      * {
+        box-sizing: border-box;
+        -webkit-tap-highlight-color: transparent;
+      }
+
+      body {
+        margin: 0;
+        font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
+        background-color: var(--bg);
+        color: var(--text);
+        /* Platz für iPhone-Notch oben und Home-Bar + Navigation unten */
+        padding-top: max(1rem, env(safe-area-inset-top));
+        padding-bottom: calc(84px + env(safe-area-inset-bottom));
+        min-height: 100vh;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      .app-header {
+        padding: 12px 20px 8px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+
+      .app-header h1 {
+        margin: 0;
+        font-size: 1.75rem;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+      }
+
+      .badge {
+        font-size: 0.75rem;
+        font-weight: 600;
+        color: var(--accent);
+        background: var(--accent-soft);
+        padding: 5px 10px;
+        border-radius: 999px;
+      }
+
+      .container {
+        padding: 12px 16px;
+        max-width: 600px;
+        margin: 0 auto;
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+      }
+
+      /* Großer Scan-Bereich als zentrale Aktion */
+      .scan-dropzone {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+        background: var(--card);
+        border: 2px dashed var(--border);
+        border-radius: var(--radius);
+        padding: 32px 20px;
+        cursor: pointer;
+        transition: transform 0.15s ease, border-color 0.2s ease, background 0.2s ease;
+        box-shadow: 0 2px 12px rgba(0, 0, 0, 0.04);
+      }
+
+      .scan-dropzone:active {
+        transform: scale(0.98);
+        border-color: var(--accent);
+        background: var(--accent-soft);
+      }
+
+      .scan-icon {
+        width: 56px;
+        height: 56px;
+        border-radius: 16px;
+        background: var(--accent);
+        color: #fff;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        margin-bottom: 14px;
+        box-shadow: 0 6px 16px rgba(0, 122, 255, 0.3);
+      }
+
+      .scan-title {
+        font-size: 1.1rem;
+        font-weight: 600;
+        margin: 0 0 4px;
+      }
+
+      .scan-subtitle {
+        font-size: 0.9rem;
+        color: var(--text-muted);
+        margin: 0;
+      }
+
+      #docInput {
+        display: none;
+      }
+
+      /* Karten-Layout */
+      .card {
+        background: var(--card);
+        border-radius: var(--radius);
+        padding: 16px;
+        box-shadow: 0 2px 12px rgba(0, 0, 0, 0.04);
+      }
+
+      .card-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 12px;
+      }
+
+      .card-title {
+        font-size: 1rem;
+        font-weight: 600;
+        margin: 0;
+      }
+
+      .file-meta {
+        font-size: 0.8rem;
+        color: var(--text-muted);
+      }
+
+      .preview-wrapper {
+        position: relative;
+        border-radius: 12px;
+        overflow: hidden;
+        background: var(--bg);
+        display: none;
+      }
+
+      #preview {
+        width: 100%;
+        max-height: 55vh;
+        object-fit: contain;
+        display: block;
+      }
+
+      .empty-state {
+        text-align: center;
+        color: var(--text-muted);
+        font-size: 0.9rem;
+        padding: 18px 8px;
+      }
+
+      /* Kategorie-Chips (für deine spätere Einsortierung) */
+      .chips {
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+        margin-top: 14px;
+      }
+
+      .chip {
+        border: 1px solid var(--border);
+        background: var(--bg);
+        color: var(--text);
+        padding: 8px 14px;
+        border-radius: 999px;
+        font-size: 0.85rem;
+        font-weight: 500;
+        cursor: pointer;
+        transition: all 0.15s ease;
+      }
+
+      .chip.active {
+        background: var(--accent);
+        color: #fff;
+        border-color: var(--accent);
+      }
+
+      /* Untere App-Navigationsleiste */
+      .bottom-nav {
+        position: fixed;
+        bottom: 0;
+        left: 0;
+        right: 0;
+        background: var(--nav-bg);
+        backdrop-filter: blur(20px);
+        -webkit-backdrop-filter: blur(20px);
+        border-top: 1px solid var(--border);
+        display: flex;
+        justify-content: space-around;
+        padding-top: 10px;
+        padding-bottom: max(10px, env(safe-area-inset-bottom));
+        z-index: 100;
+      }
+
+      .nav-item {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 4px;
+        font-size: 0.7rem;
+        font-weight: 500;
+        color: var(--text-muted);
+        background: none;
+        border: none;
+        padding: 0 16px;
+        cursor: pointer;
+      }
+
+      .nav-item.active {
+        color: var(--accent);
+      }
+
+      .nav-item svg {
+        width: 24px;
+        height: 24px;
+      }
     </style>
   </head>
   <body>
-    <h1>Post-Scanner</h1>
-    <p>Lokales Grundgerüst (noch ohne Server-Upload).</p>
+    <header class="app-header">
+      <h1>Post-Scanner</h1>
+      <span class="badge">Lokal</span>
+    </header>
 
-    <label>
-      Brief fotografieren oder Datei wählen:
+    <main class="container">
+      <!-- Zentraler Kamera-Button -->
+      <label for="docInput" class="scan-dropzone">
+        <div class="scan-icon">
+          <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/>
+            <circle cx="12" cy="13" r="3"/>
+          </svg>
+        </div>
+        <p class="scan-title">Brief scannen oder wählen</p>
+        <p class="scan-subtitle">Tippe hier, um die Kamera zu öffnen</p>
+      </label>
       <input id="docInput" type="file" accept="image/*" capture="environment" />
-    </label>
 
-    <div class="card">
-      <strong>Vorschau &amp; Kategorie</strong>
-      <img id="preview" alt="Vorschau des gescannten Dokuments" />
-      <p id="status">Noch kein Dokument ausgewählt.</p>
-    </div>
-
-    <script>
-      const input = document.getElementById('docInput');
-      const preview = document.getElementById('preview');
-      const status = document.getElementById('status');
-
-      input.addEventListener('change', () => {
-        const file = input.files?.[0];
-        if (!file) return;
-        preview.src = URL.createObjectURL(file);
-        preview.style.display = 'block';
-        status.textContent = `Geladen: ${file.name} (${Math.round(file.size / 1024)} KB)`;
-      });
-    </script>
-  </body>
-</html>
+      <!-- Vorschau-Karte -->
+      <section class="card">
+        <div class="card
