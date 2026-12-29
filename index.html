@@ -1,61 +1,460 @@
-<!doctype html>
-<html lang="de">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
-    <title>Post-Scanner</title>
+<script>
+      const DB_NAME = 'post_scanner_db';
+      const DB_VERSION = 2;
+      const DEFAULT_CATEGORIES = ['Rechnung', 'Behörde', 'Bank', 'Vertrag', 'Steuer', 'Versicherung', 'Sonstiges'];
 
-    <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <meta name="apple-mobile-web-app-title" content="Post-Scanner" />
-    <meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)" />
+      const CATEGORY_KEYWORDS = {
+        Rechnung: ['rechnung', 'invoice', 'betrag', 'eur', '€', 'iban', 'fällig', 'zahlungsziel', 'mwst', 'überweisung', 'mahnung'],
+        Behörde: ['amt', 'finanzamt', 'stadt', 'gemeinde', 'bescheid', 'aktenzeichen', 'behörde', 'bürgeramt', 'ordnungswidrigkeit'],
+        Bank: ['konto', 'bank', 'sparkasse', 'volksbank', 'ing', 'dkb', 'kreditkarte', 'depot', 'auszug', 'bic'],
+        Vertrag: ['vertrag', 'kündigung', 'laufzeit', 'tarif', 'mitgliedschaft', 'agb', 'vereinbarung', 'widerruf'],
+        Steuer: ['steuer', 'elster', 'einkommensteuer', 'umsatzsteuer', 'steuernummer', 'id-nr'],
+        Versicherung: ['versicherung', 'police', 'schaden', 'beitrag', 'haftpflicht', 'hausrat', 'krankenversicherung']
+      };
 
-    <!-- Lokale OCR für Kategorie-Vorschläge & Quellen-Suche -->
-    <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+      let db = null;
+      let categories = [...DEFAULT_CATEGORIES];
+      let docs = [];
+      let activeCategory = null;
+      let draftData = null;
+      let currentSuggestion = null;
 
-    <style>
-      :root {
-        --bg: #f2f2f7;
-        --card: #ffffff;
-        --text: #1c1c1e;
-        --text-muted: #6e6e73;
-        --accent: #007aff;
-        --accent-soft: rgba(0, 122, 255, 0.12);
-        --danger: #ff3b30;
-        --border: rgba(60, 60, 67, 0.14);
-        --nav-bg: rgba(255, 255, 255, 0.88);
-        --radius: 18px;
+      const toastEl = document.getElementById('toast');
+      function showToast(msg) {
+        if (!toastEl) return;
+        toastEl.textContent = msg;
+        toastEl.classList.add('show');
+        setTimeout(() => toastEl.classList.remove('show'), 2300);
       }
 
-      @media (prefers-color-scheme: dark) {
-        :root {
-          --bg: #000000;
-          --card: #1c1c1e;
-          --text: #f2f2f7;
-          --text-muted: #98989d;
-          --accent: #0a84ff;
-          --accent-soft: rgba(10, 132, 255, 0.2);
-          --danger: #ff453a;
-          --border: rgba(255, 255, 255, 0.14);
-          --nav-bg: rgba(28, 28, 30, 0.88);
+      function openDB() {
+        return new Promise((resolve, reject) => {
+          if (!('indexedDB' in window)) return reject(new Error('IndexedDB nicht verfügbar'));
+          const req = indexedDB.open(DB_NAME, DB_VERSION);
+          req.onupgradeneeded = (e) => {
+            const database = e.target.result;
+            if (!database.objectStoreNames.contains('docs')) database.createObjectStore('docs', { keyPath: 'id' });
+            if (!database.objectStoreNames.contains('meta')) database.createObjectStore('meta', { keyPath: 'key' });
+          };
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error || new Error('DB-Fehler'));
+        });
+      }
+
+      function idbGetAll(store) {
+        if (!db) return Promise.resolve([]);
+        return new Promise((resolve) => {
+          try {
+            const req = db.transaction(store, 'readonly').objectStore(store).getAll();
+            req.onsuccess = () => resolve(req.result || []);
+            req.onerror = () => resolve([]);
+          } catch { resolve([]); }
+        });
+      }
+
+      function idbPut(store, val) {
+        if (!db) return Promise.resolve();
+        return new Promise((resolve) => {
+          try {
+            const req = db.transaction(store, 'readwrite').objectStore(store).put(val);
+            req.onsuccess = () => resolve();
+            req.onerror = () => resolve();
+          } catch { resolve(); }
+        });
+      }
+
+      function idbDelete(store, key) {
+        if (!db) return Promise.resolve();
+        return new Promise((resolve) => {
+          try {
+            const req = db.transaction(store, 'readwrite').objectStore(store).delete(key);
+            req.onsuccess = () => resolve();
+            req.onerror = () => resolve();
+          } catch { resolve(); }
+        });
+      }
+
+      function compressImage(file, maxDim = 1500, quality = 0.85) {
+        return new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onerror = () => reject(new Error('Datei konnte nicht gelesen werden.'));
+          reader.onload = () => {
+            const img = new Image();
+            img.onerror = () => reject(new Error('Bildformat nicht unterstützbar.'));
+            img.onload = () => {
+              let { width, height } = img;
+              if (width > maxDim || height > maxDim) {
+                if (width > height) { height = Math.round((height * maxDim) / width); width = maxDim; }
+                else { width = Math.round((width * maxDim) / height); height = maxDim; }
+              }
+              const canvas = document.createElement('canvas');
+              canvas.width = width; canvas.height = height;
+              canvas.getContext('2d').drawImage(img, 0, 0, width, height);
+              resolve(canvas.toDataURL('image/jpeg', quality));
+            };
+            img.src = reader.result;
+          };
+          reader.readAsDataURL(file);
+        });
+      }
+
+      async function runOCR(imageData) {
+        if (!window.Tesseract || typeof window.Tesseract.recognize !== 'function') return '';
+        try {
+          const { data } = await window.Tesseract.recognize(imageData, 'deu+eng');
+          return (data?.text || '').replace(/\s+/g, ' ').trim();
+        } catch {
+          return '';
         }
       }
 
-      * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+      function suggestCategory(text, title = '') {
+        const hay = `${title} ${text}`.toLowerCase();
+        let bestCat = null;
+        let bestScore = 0;
 
-      body {
-        margin: 0;
-        font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
-        background: var(--bg);
-        color: var(--text);
-        padding-top: max(12px, env(safe-area-inset-top));
-        padding-bottom: calc(92px + env(safe-area-inset-bottom));
-        min-height: 100vh;
-        -webkit-font-smoothing: antialiased;
+        for (const [cat, words] of Object.entries(CATEGORY_KEYWORDS)) {
+          if (!categories.includes(cat)) continue;
+          let score = 0;
+          for (const w of words) {
+            if (hay.includes(w.trim())) score += 2;
+          }
+          if (score > bestScore) { bestScore = score; bestCat = cat; }
+        }
+
+        const tokens = hay.split(/[^a-zäöüß0-9]+/).filter((t) => t.length >= 4);
+        for (const cat of categories) {
+          const catDocs = docs.filter((d) => d.category === cat);
+          if (!catDocs.length) continue;
+          let learnedScore = 0;
+          for (const d of catDocs) {
+            const docHay = `${d.title} ${d.ocrText || ''}`.toLowerCase();
+            for (const tok of tokens) {
+              if (docHay.includes(tok)) learnedScore += 1;
+            }
+          }
+          if (learnedScore > bestScore) { bestScore = learnedScore; bestCat = cat; }
+        }
+
+        return bestCat ? { category: bestCat, score: bestScore } : null;
       }
 
-      .app-header {
-        padding: 10px 20px 6px;
-        display: flex;
-        align-items: center;
+      async function addCategory(rawName) {
+        const name = (rawName || '').trim();
+        if (!name) return false;
+        if (categories.some((c) => c.toLowerCase() === name.toLowerCase())) {
+          showToast('Kategorie existiert schon');
+          return false;
+        }
+        categories.push(name);
+        await idbPut('meta', { key: 'categories', value: categories });
+        activeCategory = name;
+        if (draftData) draftData.category = name;
+        renderDraftChips();
+        renderAll();
+        showToast(`„${name}“ angelegt`);
+        return true;
+      }
+
+      function renderDraftChips() {
+        const wrap = document.getElementById('draftChips');
+        if (!wrap) return;
+        wrap.innerHTML = '';
+        categories.forEach((cat) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'chip' + (draftData && draftData.category === cat ? ' active' : '');
+          btn.textContent = cat;
+          btn.addEventListener('click', () => {
+            if (!draftData) return;
+            draftData.category = cat;
+            renderDraftChips();
+          });
+          wrap.appendChild(btn);
+        });
+      }
+
+      function openDocDialog(doc) {
+        const dialog = document.getElementById('docDialog');
+        if (!dialog) return;
+        document.getElementById('dialogTitle').textContent = doc.title;
+        document.getElementById('dialogImg').src = doc.imageData;
+        document.getElementById('dialogMeta').textContent = `Kategorie: ${doc.category} · ${new Date(doc.createdAt).toLocaleString('de-DE')}`;
+        document.getElementById('dialogOcr').textContent = doc.ocrText || 'Kein Text erkannt.';
+        if (typeof dialog.showModal === 'function') dialog.showModal();
+        else dialog.setAttribute('open', '');
+      }
+
+      function closeDocDialog() {
+        const dialog = document.getElementById('docDialog');
+        if (!dialog) return;
+        if (typeof dialog.close === 'function') dialog.close();
+        else dialog.removeAttribute('open');
+      }
+
+      function renderDocItem(doc, showCat = false) {
+        const item = document.createElement('div');
+        item.className = 'doc-item';
+
+        const thumb = document.createElement('img');
+        thumb.className = 'doc-thumb';
+        thumb.src = doc.imageData;
+        thumb.alt = doc.title;
+        thumb.addEventListener('click', () => openDocDialog(doc));
+
+        const meta = document.createElement('div');
+        meta.className = 'doc-meta';
+        meta.style.cursor = 'pointer';
+        meta.addEventListener('click', () => openDocDialog(doc));
+
+        const title = document.createElement('div');
+        title.className = 'doc-title';
+        title.textContent = doc.title;
+
+        const sub = document.createElement('div');
+        sub.className = 'doc-sub';
+        const dStr = new Date(doc.createdAt).toLocaleDateString('de-DE');
+        sub.textContent = showCat ? `${doc.category} · ${dStr}` : dStr;
+        meta.append(title, sub);
+
+        const delBtn = document.createElement('button');
+        delBtn.className = 'icon-btn';
+        delBtn.type = 'button';
+        delBtn.textContent = 'Löschen';
+        delBtn.addEventListener('click', async () => {
+          await idbDelete('docs', doc.id);
+          docs = docs.filter((d) => d.id !== doc.id);
+          renderAll();
+          showToast('Dokument gelöscht');
+        });
+
+        item.append(thumb, meta, delBtn);
+        return item;
+      }
+
+      function renderAll() {
+        if (activeCategory && !categories.includes(activeCategory)) activeCategory = null;
+
+        const homeGrid = document.getElementById('homeCatGrid');
+        if (homeGrid) {
+          homeGrid.innerHTML = '';
+          categories.forEach((cat) => {
+            const count = docs.filter((d) => d.category === cat).length;
+            const tile = document.createElement('button');
+            tile.type = 'button';
+            tile.className = 'cat-tile' + (cat === activeCategory ? ' selected' : '');
+            tile.innerHTML = `<span class="cat-name">${cat}</span><span class="cat-count">${count} ${count === 1 ? 'Dokument' : 'Dokumente'}</span>`;
+            tile.addEventListener('click', () => {
+              activeCategory = (activeCategory === cat) ? null : cat;
+              renderAll();
+            });
+            homeGrid.appendChild(tile);
+          });
+        }
+
+        const filtered = (activeCategory ? docs.filter((d) => d.category === activeCategory) : [...docs])
+          .sort((a, b) => b.createdAt - a.createdAt);
+
+        const heading = document.getElementById('selectedCatHeading');
+        const countEl = document.getElementById('selectedCatCount');
+        const catDocsEl = document.getElementById('selectedCatDocs');
+        if (heading) heading.textContent = activeCategory ? `Kategorie: ${activeCategory}` : 'Alle Dokumente (neueste oben)';
+        if (countEl) countEl.textContent = `${filtered.length}`;
+        if (catDocsEl) {
+          catDocsEl.innerHTML = filtered.length
+            ? ''
+            : `<div class="muted">${activeCategory ? 'Noch keine Dokumente in dieser Kategorie.' : 'Noch keine Dokumente gescannt.'}</div>`;
+          filtered.forEach((d) => catDocsEl.appendChild(renderDocItem(d, !activeCategory)));
+        }
+
+        const manageGrid = document.getElementById('manageCatGrid');
+        if (manageGrid) {
+          manageGrid.innerHTML = '';
+          categories.forEach((cat) => {
+            const count = docs.filter((d) => d.category === cat).length;
+            const tile = document.createElement('button');
+            tile.type = 'button';
+            tile.className = 'cat-tile';
+            tile.innerHTML = `<span class="cat-name">${cat}</span><span class="cat-count">${count} Dokumente · Öffnen</span>`;
+            tile.addEventListener('click', () => { activeCategory = cat; switchView('view-scan'); renderAll(); });
+            manageGrid.appendChild(tile);
+          });
+        }
+
+        const searchEl = document.getElementById('archiveSearch');
+        const q = (searchEl ? searchEl.value : '').trim().toLowerCase();
+        const archiveDocs = docs
+          .filter((d) => !q || d.title.toLowerCase().includes(q) || d.category.toLowerCase().includes(q) || (d.ocrText || '').toLowerCase().includes(q))
+          .sort((a, b) => b.createdAt - a.createdAt);
+        const archiveCount = document.getElementById('archiveCount');
+        const archiveList = document.getElementById('archiveList');
+        if (archiveCount) archiveCount.textContent = `${archiveDocs.length} Dokumente`;
+        if (archiveList) {
+          archiveList.innerHTML = archiveDocs.length ? '' : '<div class="muted">Keine passenden Dokumente gefunden.</div>';
+          archiveDocs.forEach((d) => archiveList.appendChild(renderDocItem(d, true)));
+        }
+      }
+
+      function answerWithSources(question) {
+        const terms = question.toLowerCase().split(/[^a-zäöüß0-9]+/).filter((t) => t.length >= 3);
+        const scored = docs.map((d) => {
+          const text = `${d.title} ${d.category} ${d.ocrText || ''}`;
+          const lower = text.toLowerCase();
+          let score = 0;
+          for (const t of terms) {
+            if (lower.includes(t)) score += (d.title.toLowerCase().includes(t) ? 3 : 1);
+          }
+          const idx = terms.length ? lower.indexOf(terms.find((t) => lower.includes(t)) || '') : 0;
+          const snippet = (d.ocrText || d.title).slice(Math.max(0, idx - 50), Math.max(0, idx) + 140).trim();
+          return { doc: d, score, snippet };
+        }).filter((x) => x.score > 0).sort((a, b) => b.score - a.score).slice(0, 3);
+
+        const chatEl = document.getElementById('chatMessages');
+        const userMsg = document.createElement('div');
+        userMsg.className = 'msg msg-user';
+        userMsg.textContent = question;
+        chatEl.appendChild(userMsg);
+
+        const botMsg = document.createElement('div');
+        botMsg.className = 'msg msg-bot';
+
+        if (!scored.length) {
+          botMsg.textContent = 'Dazu habe ich in deinen gespeicherten Dokumenten keine passenden Textstellen gefunden.';
+        } else {
+          const refs = scored.map((_, i) => `[Quelle ${i + 1}]`).join(' ');
+          botMsg.innerHTML = `<div>Gefundene Treffer in deinen Briefen ${refs}:</div>`;
+          const sourcesWrap = document.createElement('div');
+          sourcesWrap.className = 'sources';
+          scored.forEach((s, i) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'source-btn';
+            btn.innerHTML = `<strong>[Quelle ${i + 1}]</strong> ${s.doc.title} (${s.doc.category}, ${new Date(s.doc.createdAt).toLocaleDateString('de-DE')})<br><span class="muted">„${s.snippet}“</span>`;
+            btn.addEventListener('click', () => openDocDialog(s.doc));
+            sourcesWrap.appendChild(btn);
+          });
+          botMsg.appendChild(sourcesWrap);
+        }
+
+        chatEl.appendChild(botMsg);
+        chatEl.scrollTop = chatEl.scrollHeight;
+      }
+
+      function switchView(viewId) {
+        document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === viewId));
+        document.querySelectorAll('.nav-item').forEach((n) => n.classList.toggle('active', n.dataset.view === viewId));
+      }
+
+      const docInput = document.getElementById('docInput');
+      docInput?.addEventListener('change', async () => {
+        const file = docInput.files?.[0];
+        if (!file) return;
+        try {
+          const imageData = await compressImage(file);
+          const defaultTitle = file.name.replace(/\.[^.]+$/, '');
+          draftData = { imageData, category: activeCategory || categories[0] || 'Sonstiges', ocrText: '' };
+          document.getElementById('draftPreview').src = imageData;
+          document.getElementById('draftMeta').textContent = `${Math.round(file.size / 1024)} KB`;
+          document.getElementById('draftTitle').value = defaultTitle;
+          document.getElementById('suggestionText').textContent = 'OCR läuft – Kategorie wird vorgeschlagen…';
+          document.getElementById('applySuggestionBtn').style.display = 'none';
+          renderDraftChips();
+          document.getElementById('draftBox').style.display = 'flex';
+
+          const ocrText = await runOCR(imageData);
+          draftData.ocrText = ocrText;
+          currentSuggestion = suggestCategory(ocrText, defaultTitle);
+
+          if (currentSuggestion) {
+            document.getElementById('suggestionText').textContent = `Vorschlag: ${currentSuggestion.category}`;
+            const applyBtn = document.getElementById('applySuggestionBtn');
+            applyBtn.style.display = 'inline-block';
+            applyBtn.onclick = () => {
+              draftData.category = currentSuggestion.category;
+              renderDraftChips();
+              showToast(`„${currentSuggestion.category}“ übernommen`);
+            };
+          } else {
+            document.getElementById('suggestionText').textContent = 'Kein eindeutiger Vorschlag – bitte Kategorie wählen.';
+          }
+        } catch (err) {
+          showToast(err.message || 'Fehler beim Verarbeiten');
+        } finally {
+          docInput.value = '';
+        }
+      });
+
+      document.getElementById('inlineAddCatBtn')?.addEventListener('click', async () => {
+        const inp = document.getElementById('inlineCatInput');
+        if (await addCategory(inp.value)) inp.value = '';
+      });
+      document.getElementById('addCatBtn')?.addEventListener('click', async () => {
+        const inp = document.getElementById('newCatInput');
+        if (await addCategory(inp.value)) inp.value = '';
+      });
+      document.getElementById('cancelDraftBtn')?.addEventListener('click', () => {
+        draftData = null;
+        document.getElementById('draftBox').style.display = 'none';
+      });
+      document.getElementById('saveDraftBtn')?.addEventListener('click', async () => {
+        if (!draftData) return;
+        const record = {
+          id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()),
+          title: document.getElementById('draftTitle').value.trim() || 'Brief ohne Titel',
+          category: draftData.category || activeCategory || categories[0] || 'Sonstiges',
+          imageData: draftData.imageData,
+          ocrText: draftData.ocrText || '',
+          createdAt: Date.now()
+        };
+        await idbPut('docs', record);
+        docs.push(record);
+        activeCategory = record.category;
+        draftData = null;
+        document.getElementById('draftBox').style.display = 'none';
+        renderAll();
+        showToast(`In „${record.category}“ gespeichert`);
+      });
+
+      document.getElementById('chatSendBtn')?.addEventListener('click', () => {
+        const inp = document.getElementById('chatInput');
+        const q = (inp?.value || '').trim();
+        if (!q) return;
+        answerWithSources(q);
+        inp.value = '';
+      });
+      document.getElementById('chatInput')?.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') document.getElementById('chatSendBtn')?.click();
+      });
+
+      document.getElementById('archiveSearch')?.addEventListener('input', renderAll);
+
+      const docDialog = document.getElementById('docDialog');
+      document.getElementById('closeDialogBtn')?.addEventListener('click', closeDocDialog);
+      docDialog?.addEventListener('click', (e) => {
+        if (e.target === docDialog) closeDocDialog();
+      });
+
+      document.querySelectorAll('.nav-item').forEach((btn) => {
+        btn.addEventListener('click', () => switchView(btn.dataset.view));
+      });
+
+      (async function init() {
+        renderAll();
+        try {
+          db = await openDB();
+          const metaCats = await new Promise((resolve) => {
+            try {
+              const req = db.transaction('meta', 'readonly').objectStore('meta').get('categories');
+              req.onsuccess = () => resolve(req.result?.value);
+              req.onerror = () => resolve(null);
+            } catch { resolve(null); }
+          });
+          if (Array.isArray(metaCats) && metaCats.length) categories = metaCats;
+          docs = await idbGetAll('docs');
+        } catch (err) {
+          console.warn('Lokale DB nicht verfügbar, Fallback aktiv:', err);
+          showToast('Lokaler Speicher eingeschränkt');
+        }
+        renderAll();
+      })();
+    </script>
