@@ -180,9 +180,9 @@
             </svg>
           </div>
           <p class="scan-title">Brief scannen oder wählen</p>
-          <p class="scan-subtitle">Kamera oder Mediathek · automatischer Kategorievorschlag</p>
+          <p class="scan-subtitle">Kamera, Mediathek oder Datei · automatischer Kategorievorschlag</p>
         </label>
-        <input id="docInput" type="file" accept="image/*" capture="environment" />
+        <input id="docInput" type="file" accept="image/*" />
 
         <div id="draftBox" class="card">
           <div class="card-header">
@@ -613,4 +613,181 @@
           const idx = terms.length ? lower.indexOf(terms.find((t) => lower.includes(t)) || '') : 0;
           const snippet = (d.ocrText || d.title).slice(Math.max(0, idx - 50), Math.max(0, idx) + 140).trim();
           return { doc: d, score, snippet };
-        }).filter((x) => x.score > 0).sort((a, b) => b.
+        }).filter((x) => x.score > 0).sort((a, b) => b.score - a.score).slice(0, 3);
+
+        const chatEl = document.getElementById('chatMessages');
+        const userMsg = document.createElement('div');
+        userMsg.className = 'msg msg-user';
+        userMsg.textContent = question;
+        chatEl.appendChild(userMsg);
+
+        const botMsg = document.createElement('div');
+        botMsg.className = 'msg msg-bot';
+
+        if (!scored.length) {
+          botMsg.textContent = 'Dazu habe ich in deinen gespeicherten Dokumenten keine passenden Textstellen gefunden.';
+        } else {
+          const refs = scored.map((_, i) => `[Quelle ${i + 1}]`).join(' ');
+          botMsg.innerHTML = `<div>Gefundene Treffer in deinen Briefen ${refs}:</div>`;
+          const sourcesWrap = document.createElement('div');
+          sourcesWrap.className = 'sources';
+          scored.forEach((s, i) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'source-btn';
+            btn.innerHTML = `<strong>[Quelle ${i + 1}]</strong> ${s.doc.title} (${s.doc.category}, ${new Date(s.doc.createdAt).toLocaleDateString('de-DE')})<br><span class="muted">„${s.snippet}“</span>`;
+            btn.addEventListener('click', () => openDocDialog(s.doc));
+            sourcesWrap.appendChild(btn);
+          });
+          botMsg.appendChild(sourcesWrap);
+        }
+
+        chatEl.appendChild(botMsg);
+        chatEl.scrollTop = chatEl.scrollHeight;
+      }
+
+      function switchView(viewId) {
+        document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === viewId));
+        document.querySelectorAll('.nav-item').forEach((n) => n.classList.toggle('active', n.dataset.view === viewId));
+      }
+
+      const docInput = document.getElementById('docInput');
+      docInput?.addEventListener('change', async () => {
+        const file = docInput.files?.[0];
+        if (!file) return;
+
+        const draftBox = document.getElementById('draftBox');
+        const draftPreview = document.getElementById('draftPreview');
+        const draftMeta = document.getElementById('draftMeta');
+        const draftTitle = document.getElementById('draftTitle');
+        const suggestionText = document.getElementById('suggestionText');
+        const applyBtn = document.getElementById('applySuggestionBtn');
+
+        const defaultTitle = file.name ? file.name.replace(/\.[^.]+$/, '') : 'Neuer Scan';
+        draftData = { imageData: '', category: activeCategory || categories[0] || 'Sonstiges', ocrText: '' };
+        draftBox.style.display = 'flex';
+        draftMeta.textContent = `${Math.round(file.size / 1024)} KB`;
+        draftTitle.value = defaultTitle;
+        suggestionText.textContent = 'Bild wird vorbereitet…';
+        applyBtn.style.display = 'none';
+        renderDraftChips();
+
+        try {
+          draftPreview.src = URL.createObjectURL(file);
+        } catch (e) {}
+
+        try {
+          let imageData;
+          try {
+            imageData = await compressImage(file);
+          } catch {
+            imageData = await new Promise((resolve, reject) => {
+              const r = new FileReader();
+              r.onload = () => resolve(r.result);
+              r.onerror = () => reject(new Error('Datei konnte nicht gelesen werden.'));
+              r.readAsDataURL(file);
+            });
+          }
+
+          draftData.imageData = imageData;
+          draftPreview.src = imageData;
+          suggestionText.textContent = 'OCR läuft – Kategorie wird vorgeschlagen…';
+
+          const ocrText = await runOCR(imageData);
+          draftData.ocrText = ocrText;
+          currentSuggestion = suggestCategory(ocrText, defaultTitle);
+
+          if (currentSuggestion) {
+            suggestionText.textContent = `Vorschlag: ${currentSuggestion.category}`;
+            applyBtn.style.display = 'inline-block';
+            applyBtn.onclick = () => {
+              draftData.category = currentSuggestion.category;
+              renderDraftChips();
+              showToast(`„${currentSuggestion.category}“ übernommen`);
+            };
+          } else {
+            suggestionText.textContent = 'Kein eindeutiger Vorschlag – bitte Kategorie wählen.';
+          }
+        } catch (err) {
+          suggestionText.textContent = `Fehler: ${err.message || 'Bild konnte nicht verarbeitet werden.'}`;
+        } finally {
+          docInput.value = '';
+        }
+      });
+
+      document.getElementById('inlineAddCatBtn')?.addEventListener('click', async () => {
+        const inp = document.getElementById('inlineCatInput');
+        if (await addCategory(inp.value)) inp.value = '';
+      });
+      document.getElementById('addCatBtn')?.addEventListener('click', async () => {
+        const inp = document.getElementById('newCatInput');
+        if (await addCategory(inp.value)) inp.value = '';
+      });
+      document.getElementById('cancelDraftBtn')?.addEventListener('click', () => {
+        draftData = null;
+        document.getElementById('draftBox').style.display = 'none';
+      });
+      document.getElementById('saveDraftBtn')?.addEventListener('click', async () => {
+        if (!draftData) return;
+        const record = {
+          id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()),
+          title: document.getElementById('draftTitle').value.trim() || 'Brief ohne Titel',
+          category: draftData.category || activeCategory || categories[0] || 'Sonstiges',
+          imageData: draftData.imageData,
+          ocrText: draftData.ocrText || '',
+          createdAt: Date.now()
+        };
+        await idbPut('docs', record);
+        docs.push(record);
+        activeCategory = record.category;
+        draftData = null;
+        document.getElementById('draftBox').style.display = 'none';
+        renderAll();
+        showToast(`In „${record.category}“ gespeichert`);
+      });
+
+      document.getElementById('chatSendBtn')?.addEventListener('click', () => {
+        const inp = document.getElementById('chatInput');
+        const q = (inp?.value || '').trim();
+        if (!q) return;
+        answerWithSources(q);
+        inp.value = '';
+      });
+      document.getElementById('chatInput')?.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') document.getElementById('chatSendBtn')?.click();
+      });
+
+      document.getElementById('archiveSearch')?.addEventListener('input', renderAll);
+
+      const docDialog = document.getElementById('docDialog');
+      document.getElementById('closeDialogBtn')?.addEventListener('click', closeDocDialog);
+      docDialog?.addEventListener('click', (e) => {
+        if (e.target === docDialog) closeDocDialog();
+      });
+
+      document.querySelectorAll('.nav-item').forEach((btn) => {
+        btn.addEventListener('click', () => switchView(btn.dataset.view));
+      });
+
+      (async function init() {
+        renderAll();
+        try {
+          db = await openDB();
+          const metaCats = await new Promise((resolve) => {
+            try {
+              const req = db.transaction('meta', 'readonly').objectStore('meta').get('categories');
+              req.onsuccess = () => resolve(req.result?.value);
+              req.onerror = () => resolve(null);
+            } catch { resolve(null); }
+          });
+          if (Array.isArray(metaCats) && metaCats.length) categories = metaCats;
+          docs = await idbGetAll('docs');
+        } catch (err) {
+          console.warn('Lokale DB nicht verfügbar, Fallback aktiv:', err);
+          showToast('Lokaler Speicher eingeschränkt');
+        }
+        renderAll();
+      })();
+    </script>
+  </body>
+</html>
